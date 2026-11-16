@@ -27,6 +27,7 @@
 
 
 #include "doomdef.h"
+#include "m_argv.h"
 #include "d_loop.h"
 
 #include "m_bbox.h"
@@ -701,6 +702,8 @@ void R_ExecuteSetViewSize (void)
 	fuzzcolfunc = R_DrawFuzzColumn;
 	transcolfunc = R_DrawTranslatedColumn;
 	spanfunc = R_DrawSpan;
+	if (!M_CheckParm("-nosram"))
+	    R_SramInit();
     }
     else
     {

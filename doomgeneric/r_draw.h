@@ -77,6 +77,9 @@ extern byte*		dc_translation;
 // No Sepctre effect needed.
 void 	R_DrawSpan (void);
 
+// Point colfunc/fuzzcolfunc/spanfunc at copies in internal SRAM
+boolean R_SramInit (void);
+
 // Low resolution mode, 160x200?
 void 	R_DrawSpanLow (void);
 

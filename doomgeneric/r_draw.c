@@ -21,6 +21,13 @@
 
 
 
+// The hot draw loops live in their own section so R_SramInit can copy them
+// to internal SRAM. long_calls makes their RANGECHECK I_Error calls go
+// through the GOT, so the calls stay valid in the copy.
+#pragma long_calls
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include "doomdef.h"
 #include "deh_main.h"
 
@@ -35,6 +42,9 @@
 
 // State.
 #include "doomstat.h"
+#pragma long_calls_off
+
+#define SRAMCODE __attribute__((section("sramcode"), noinline))
 
 
 // ?
@@ -99,7 +109,7 @@ int			dccount;
 // Thus a special case loop for very fast rendering can
 //  be used. It has also been used with Wolfenstein 3D.
 // 
-void R_DrawColumn (void) 
+SRAMCODE void R_DrawColumn (void) 
 { 
     int			count; 
     byte*		dest; 
@@ -287,7 +297,7 @@ int	fuzzpos = 0;
 //  could create the SHADOW effect,
 //  i.e. spectres and invisible players.
 //
-void R_DrawFuzzColumn (void) 
+SRAMCODE void R_DrawFuzzColumn (void) 
 { 
     int			count; 
     byte*		dest; 
@@ -594,7 +604,7 @@ int			dscount;
 
 //
 // Draws the actual span.
-void R_DrawSpan (void) 
+SRAMCODE void R_DrawSpan (void) 
 { 
     unsigned int position, step;
     byte *dest;
@@ -986,3 +996,80 @@ void R_DrawViewBorder (void)
 } 
  
  
+
+//
+// Run the hot draw loops from internal SRAM: code fetched from SDRAM (no
+// I-cache) costs ~2.4 cycles per byte. Same mechanism as cellphone/sysbench.c
+// test [10]: no MPU, SRAM3 unused by Linux, and an FDPIC function pointer is
+// a descriptor {code, got}, so the copy gets a new descriptor with the SRAM
+// address and the original GOT. Disable with -nosram.
+// Caveat: the RANGECHECK I_Error format string is PC-relative, so it is wrong
+// in the copy (the call itself is fine); that path only runs on a renderer bug.
+//
+#define SRAM_BASE 0x20020000u     // SRAM3, 64 KB; also used by sysbench [10]
+#define SRAM_SIZE 0x10000u
+
+extern char __start_sramcode[], __stop_sramcode[];
+
+// FDPIC descriptor for the SRAM copy of fn; fn itself if fn is not in sramcode
+static void (*R_SramFn(void (*fn)(void)))(void)
+{
+    static void *desc[8][2];
+    static void (*orig[8])(void);
+    void **d = (void **)fn;
+    char *code = (char *)((uintptr_t)d[0] & ~(uintptr_t)1);
+    int i;
+
+    if (code < __start_sramcode || code >= __stop_sramcode)
+        return fn;
+    for (i = 0; i < 8 && orig[i] && orig[i] != fn; i++)
+        ;
+    if (i == 8)
+        return fn;
+    if (!orig[i])
+    {
+        orig[i] = fn;
+        desc[i][0] = (void *)((SRAM_BASE + (uintptr_t)(code - __start_sramcode)) | 1u);
+        desc[i][1] = d[1];          // same GOT, so globals still resolve
+    }
+    return (void (*)(void))desc[i];
+}
+
+// Point colfunc/basecolfunc/fuzzcolfunc/spanfunc at the SRAM copies of
+// whatever they currently hold (call after they are set).
+boolean R_SramInit(void)
+{
+    static int state;             // 0 untried, 1 ok, -1 failed
+    volatile uint32_t *p = (volatile uint32_t *)SRAM_BASE;
+    size_t len = (size_t)(__stop_sramcode - __start_sramcode);
+
+    if (state == 0)
+    {
+        state = -1;
+        p[0] = 0xA5A5A5A5u;
+        p[1] = 0x5A5A5A5Au;
+        p[SRAM_SIZE / 4 - 1] = 0xDEADBEEFu;
+        if (len == 0 || len > SRAM_SIZE || p[0] != 0xA5A5A5A5u
+         || p[1] != 0x5A5A5A5Au || p[SRAM_SIZE / 4 - 1] != 0xDEADBEEFu)
+        {
+            fprintf(stderr, "sram: SRAM check failed, staying in SDRAM\n");
+            return false;
+        }
+        memcpy((void *)SRAM_BASE, __start_sramcode, len);
+        __asm__ volatile("dsb\n\tisb" ::: "memory");
+        if (memcmp((void *)SRAM_BASE, __start_sramcode, len))
+        {
+            fprintf(stderr, "sram: copy check failed, staying in SDRAM\n");
+            return false;
+        }
+        fprintf(stderr, "sram: %u bytes of draw code at 0x%08x (sramcode @%p)\n",
+                (unsigned)len, SRAM_BASE, (void *)__start_sramcode);
+        state = 1;
+    }
+    if (state < 0)
+        return false;
+    colfunc = basecolfunc = R_SramFn(basecolfunc);
+    fuzzcolfunc = R_SramFn(fuzzcolfunc);
+    spanfunc = R_SramFn(spanfunc);
+    return true;
+}
