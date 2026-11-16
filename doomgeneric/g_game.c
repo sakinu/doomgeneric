@@ -856,7 +856,12 @@ void G_Ticker (void)
     int		i;
     int		buf; 
     ticcmd_t*	cmd;
-    
+
+    // timedemo progress (gametic, realtics since demo start), one line per
+    // 35 tics, so a benchmark can time a fixed tic range and stop early
+    if (timingdemo && demoplayback && gametic % 35 == 0)
+	fprintf(stderr, "td %d %d\n", gametic, I_GetTime() - starttime);
+
     // do player reborns if needed
     for (i=0 ; i<MAXPLAYERS ; i++) 
 	if (playeringame[i] && players[i].playerstate == PST_REBORN) 
