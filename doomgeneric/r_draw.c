@@ -105,6 +105,8 @@ void R_DrawColumn (void)
     byte*		dest; 
     fixed_t		frac;
     fixed_t		fracstep;	 
+    const byte*		source;
+    const lighttable_t*	colormap;
  
     count = dc_yh - dc_yl; 
 
@@ -129,6 +131,11 @@ void R_DrawColumn (void)
     fracstep = dc_iscale; 
     frac = dc_texturemid + (dc_yl-centery)*fracstep; 
 
+    // Read once: a store through byte* may alias the globals, so
+    // using them in the loop reloads both for every pixel.
+    source = dc_source;
+    colormap = dc_colormap;
+
     // Inner loop that does the actual texture mapping,
     //  e.g. a DDA-lile scaling.
     // This is as fast as it gets.
@@ -136,7 +143,7 @@ void R_DrawColumn (void)
     {
 	// Re-map color indices from wall texture column
 	//  using a lighting/special effects LUT.
-	*dest = dc_colormap[dc_source[(frac>>FRACBITS)&127]];
+	*dest = colormap[source[(frac>>FRACBITS)&127]];
 	
 	dest += SCREENWIDTH; 
 	frac += fracstep;
@@ -594,6 +601,8 @@ void R_DrawSpan (void)
     int count;
     int spot;
     unsigned int xtemp, ytemp;
+    const byte *source;
+    const lighttable_t *colormap;
 
 #ifdef RANGECHECK
     if (ds_x2 < ds_x1
@@ -622,6 +631,10 @@ void R_DrawSpan (void)
     // We do not check for zero spans here?
     count = ds_x2 - ds_x1;
 
+    // Read once, see R_DrawColumn
+    source = ds_source;
+    colormap = ds_colormap;
+
     do
     {
 	// Calculate current texture index in u,v.
@@ -631,7 +644,7 @@ void R_DrawSpan (void)
 
 	// Lookup pixel from flat texture tile,
 	//  re-index using light/colormap.
-	*dest++ = ds_colormap[ds_source[spot]];
+	*dest++ = colormap[source[spot]];
 
         position += step;
 
