@@ -1,0 +1,82 @@
+diff --git a/doomgeneric/z_zone.c b/doomgeneric/z_zone.c
+index b68dab3..89a845b 100644
+--- a/doomgeneric/z_zone.c
++++ b/doomgeneric/z_zone.c
+@@ -115,26 +115,41 @@ static void Z_ZoneAdd(void *start, int size)
+     mainzone = zone;
+ }
+ 
++static int Z_MapZone(int size)
++{
++    void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE,
++                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++
++    if (ptr == MAP_FAILED)
++        return 0;
++    Z_ZoneAdd(ptr, size);
++    return 1;
++}
++
+ //
+ // Z_Init
+ //
+ void Z_Init (void)
+ {
+-    /* no-MMU: each block must be one physically-contiguous buddy block. Use
++    /* no-MMU: each zone must be one physically-contiguous buddy block. Use
+      * raw mmap (not malloc): mmap(256 KiB) maps exactly 64 pages (order-6),
+      * whereas malloc(256 KiB) adds a 20-byte header -> 256 KiB+ -> order-7 =
+      * 512 KiB physical (2x waste, and fails when no 512 KiB block exists).
+-     * Z_Malloc already chains multiple zones, so grab several 256 KiB chunks. */
+-    int z_mmap_num = 0;
+-    for (int i = 0; i < 10; i++) {
+-        void *ptr = mmap(NULL, 128 * 1024, PROT_READ | PROT_WRITE,
+-                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+-        if (ptr != MAP_FAILED) {
+-            Z_ZoneAdd(ptr, 128 * 1024);
+-            z_mmap_num++;
+-        }
++     * 1.25 MB as 3 x 256 KiB + 4 x 128 KiB: a 256 KiB zone fits a 64000-byte
++     * wipe buffer next to a cached 68 KB fullscreen patch. Each 256 KiB zone
++     * falls back to 2 x 128 KiB when memory is too fragmented for it. */
++    int n256 = 0, n128 = 0;
++
++    for (int i = 0; i < 3; i++) {
++        if (Z_MapZone(256 * 1024))
++            n256++;
++        else
++            n128 += Z_MapZone(128 * 1024) + Z_MapZone(128 * 1024);
+     }
+-    printf("Z_Init: %d zones x 128KB via mmap\n", z_mmap_num);
++    for (int i = 0; i < 4; i++)
++        n128 += Z_MapZone(128 * 1024);
++    printf("Z_Init: %d x 256KB + %d x 128KB zones via mmap (%d KB)\n",
++           n256, n128, n256 * 256 + n128 * 128);
+ }
+ 
+ void Z_ZoneFree(memzone_t *zone, void *ptr)
+@@ -419,12 +434,18 @@ Z_Malloc
+   int		tag,
+   void*		user )
+ {
+-    memzone_t *p = mainzone;
+-    while (p) {
+-        void *ptr = Z_ZoneMalloc(p, size, tag, user);
+-        if (ptr)
+-            return ptr;
+-        p = p->next;
++    for (int pass = 0; pass < 2; pass++) {
++        for (memzone_t *p = mainzone; p; p = p->next) {
++            void *ptr = Z_ZoneMalloc(p, size, tag, user);
++            if (ptr)
++                return ptr;
++        }
++        /* Z_ZoneMalloc's scan gives up when it wraps to the block behind its
++         * rover, without purging it: a zone holding only a cached 68 KB
++         * fullscreen patch and 62 KB free can't serve 64000 bytes. So purge
++         * every cached block and try once more. */
++        if (pass == 0)
++            Z_FreeTags(PU_PURGELEVEL, PU_CACHE);
+     }
+     Z_DumpHeap(0, PU_NUM_TAGS);
+     I_Error ("Z_Malloc: failed on allocation of %d bytes", size);
