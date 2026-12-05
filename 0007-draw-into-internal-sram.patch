@@ -1,0 +1,30 @@
+diff --git a/doomgeneric/i_video.c b/doomgeneric/i_video.c
+index ca790d7..383d3a6 100644
+--- a/doomgeneric/i_video.c
++++ b/doomgeneric/i_video.c
+@@ -286,7 +286,15 @@ void I_InitGraphics (void)
+ 
+ 
+     /* Allocate screen to draw to */
++#ifndef DOOM_VBUF_SDRAM
++	/* Draw into internal SRAM1 (64,000 B at 0x20000000; the draw loops sit in
++	 * SRAM3 at 0x20020000, see R_SramInit): the column loops write one byte
++	 * per pixel, 320 bytes apart, which costs a full bus access on SDRAM.
++	 * timedemo 9.41 -> 10.48 fps. */
++	I_VideoBuffer = (byte*)0x20000000u;
++#else
+ 	I_VideoBuffer = (byte*)Z_Malloc (SCREENWIDTH * SCREENHEIGHT, PU_STATIC, NULL);  // For DOOM to draw on
++#endif
+ 
+ 	screenvisible = true;
+ 
+@@ -296,7 +304,9 @@ void I_InitGraphics (void)
+ 
+ void I_ShutdownGraphics (void)
+ {
++#ifdef DOOM_VBUF_SDRAM
+ 	Z_Free (I_VideoBuffer);
++#endif
+ }
+ 
+ void I_StartFrame (void)
