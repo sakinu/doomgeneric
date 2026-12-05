@@ -46,8 +46,8 @@ compile_doom() {
     mkdir -p "$CELL/bin"
     SRCS=""
     for u in $UNITS; do SRCS="$SRCS $SRC/$u.c"; done
-    compile_one "$OUT" ""                                  # double-buffered (page flip)
-    compile_one "$CELL/bin/doomdrm-single" "-DDOOM_FORCE_SINGLE"   # single buffer (for A/B)
+    compile_one "$OUT" "-DDOOM_DOUBLE_BUFFER"              # double-buffered (page flip)
+    compile_one "$CELL/bin/doomdrm-single" ""              # single buffer (the default)
     echo "doom: built $OUT + doomdrm-single (IWAD copied from $SRC/doom1.wad at rootfs-ext2)"
 }
 

@@ -1,0 +1,98 @@
+diff --git a/doomgeneric/doomgeneric_drm.c b/doomgeneric/doomgeneric_drm.c
+index 829ccd7..c831950 100644
+--- a/doomgeneric/doomgeneric_drm.c
++++ b/doomgeneric/doomgeneric_drm.c
+@@ -47,8 +47,16 @@ static drmModeModeInfo s_mode;
+ static uint32_t s_fb[2];
+ static uint8_t * s_map[2];
+ static uint32_t s_pitch;
++/* Buffering is chosen at build time: by default one buffer that DOOM draws
++ * while it scans out (can tear, doomdrm-single); -DDOOM_DOUBLE_BUFFER builds
++ * two buffers page-flipped at vblank (doomdrm). */
++#ifdef DOOM_DOUBLE_BUFFER
++#define DOOM_BUFFERS 2
+ static int s_back = 1;               /* DOOM renders into s_map[s_back] */
+-static int s_double;                 /* 1 = two buffers (page-flip), 0 = single */
++#else
++#define DOOM_BUFFERS 1
++static const int s_back = 0;         /* DOOM renders into s_map[s_back] */
++#endif
+ static volatile int s_flip_pending;
+ static drmEventContext s_evctx;
+ 
+@@ -142,8 +150,8 @@ static void draw_strip(uint8_t * buf, int stride_bytes)
+ 
+ static void draw_strip_all(void)
+ {
+-    draw_strip(s_map[0], s_pitch);
+-    if(s_double) draw_strip(s_map[1], s_pitch);
++    for(int i = 0; i < DOOM_BUFFERS; i++)
++        draw_strip(s_map[i], s_pitch);
+ }
+ 
+ /* backend hook, called by i_video.c's I_SetPalette: push 256 gamma-corrected
+@@ -238,16 +246,8 @@ void DG_Init(void)
+     drmModeEncoder * enc = conn->encoder_id ? drmModeGetEncoder(drm_fd, conn->encoder_id) : NULL;
+     if(enc) { crtc_id = enc->crtc_id; drmModeFreeEncoder(enc); }
+ 
+-    /* The primary buffer must succeed. The second enables tear-free page-flip
+-     * double buffering; on no-MMU it may fail to find a contiguous block under
+-     * memory pressure -- if so, degrade to single buffering (direct, can tear)
+-     * rather than dying. */
+-    if(create_dumb_buf(0, mode.hdisplay, mode.vdisplay)) exit(1);
+-#ifdef DOOM_FORCE_SINGLE
+-    s_double = 0;                        /* comparison build: force single buffer */
+-#else
+-    s_double = (create_dumb_buf(1, mode.hdisplay, mode.vdisplay) == 0);
+-#endif
++    for(int i = 0; i < DOOM_BUFFERS; i++)
++        if(create_dumb_buf(i, mode.hdisplay, mode.vdisplay)) exit(1);
+ 
+     /* paint the strip with whatever index s_strip_idx defaults to (0); it gets
+      * repainted with the real "closest to grey" index once DOOM's first
+@@ -264,7 +264,6 @@ void DG_Init(void)
+     s_evctx.version = DRM_EVENT_CONTEXT_VERSION;
+     s_evctx.page_flip_handler = page_flip_handler;
+ 
+-    s_back = s_double ? 1 : 0;
+     DG_ScreenBuffer  = (uint16_t *)s_map[s_back];
+     finfo.line_length = s_pitch;
+ 
+@@ -274,7 +273,7 @@ void DG_Init(void)
+ 
+     printf("DOOM: %dx%d game[0..%d] strip[%d..%d] touch=%s buffers=%d\n",
+            mode.hdisplay, mode.vdisplay, GAME_W - 1, STRIP_X, PANEL_W - 1,
+-           s_ts ? "on" : "OFF", s_double ? 2 : 1);
++           s_ts ? "on" : "OFF", DOOM_BUFFERS);
+     fflush(stdout);
+ }
+ 
+@@ -282,8 +281,9 @@ void DG_DrawFrame(void)
+ {
+     uint64_t t0 = now_us();
+ 
+-    if(!s_double) { g_vsync_us = now_us() - t0; return; }  /* single: no flip/wait */
+-
++#if DOOM_BUFFERS == 1
++    g_vsync_us = now_us() - t0;          /* single: no flip/wait */
++#else
+     /* DOOM just finished rendering into s_map[s_back]; show it at the next
+      * vblank via a page flip (tear-free, no copy). */
+     if(drmModePageFlip(drm_fd, s_crtc_id, s_fb[s_back], DRM_MODE_PAGE_FLIP_EVENT,
+@@ -319,6 +319,7 @@ void DG_DrawFrame(void)
+     s_back ^= 1;
+     DG_ScreenBuffer = (uint16_t *)s_map[s_back];
+     g_vsync_us = now_us() - t0;
++#endif
+ }
+ 
+ void DG_SleepMs(uint32_t ms) { usleep(ms * 1000); }
+@@ -356,7 +357,7 @@ int main(int argc, char ** argv)
+         if(++nf >= 30) {
+             unsigned long fps10 = acc_tot ? (unsigned long)(10000000ull * nf / acc_tot) : 0;
+             printf("DOOM[%s] /frame: game=%lu rot=%lu pal=%lu vsync=%lu total=%lu us  fps=%lu.%lu\n",
+-                   s_double ? "double" : "single",
++                   DOOM_BUFFERS == 2 ? "double" : "single",
+                    (unsigned long)(acc_game / nf), (unsigned long)(acc_rot / nf),
+                    (unsigned long)(acc_pal / nf), (unsigned long)(acc_vsync / nf),
+                    (unsigned long)(acc_tot / nf), fps10 / 10, fps10 % 10);
