@@ -162,8 +162,8 @@ fixed_t*	spritetopoffset;
 
 lighttable_t	*colormaps;
 
-#define CCM_DOOM	0x1000C000u	// STM32F429 CCM, 16 KB for DOOM
-#define CCM_DOOM_SIZE	0x4000
+#define CCM_DOOM	0x1000DE00u	// STM32F429 CCM: DOOM's 16 KB, above its stack
+#define CCM_DOOM_SIZE	0x2200		// up to 0x1000FFFF
 
 
 //
@@ -692,7 +692,7 @@ void R_InitColormaps (void)
     // Load in the light tables, 
     //  256 byte align tables.
     lump = W_GetNumForName(DEH_String("COLORMAP"));
-    // STM32F429: into DOOM's part of the CCM (0x1000C000-0x1000FFFF, see
+    // STM32F429: into DOOM's part of the CCM (0x1000DE00-0x1000FFFF, see
     // stm32f429-linux docs/Hardware.md). The draw loops look one entry up
     // per pixel; on the D-bus the loads no longer queue with the fetches.
     if (W_LumpLength(lump) <= CCM_DOOM_SIZE)

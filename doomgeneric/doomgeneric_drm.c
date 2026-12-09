@@ -335,7 +335,8 @@ int DG_GetKey(int * pressed, unsigned char * key)
     return 1;
 }
 
-int main(int argc, char ** argv)
+/* The real main, run on the CCM stack by main() below */
+__attribute__((noinline)) static int doom_main(int argc, char ** argv)
 {
     printf("=== DOOM (cellphone app, vfork'd) ===\n");
     doomgeneric_Create(argc, argv);
@@ -367,4 +368,39 @@ int main(int argc, char ** argv)
     }
     printf("=== DOOM exit ===\n");
     return 0;
+}
+
+/* STM32F429 CCM, DOOM's part (stm32f429-linux docs/Hardware.md):
+ *   0x1000C000-0x1000DDFF  stack, grows down from 0x1000DE00 (~4.5 KB used)
+ *   0x1000DE00-0x1000FFFF  colormaps (r_data.c)
+ * The CCM is on the D-bus, so stack traffic no longer queues with the
+ * instruction fetches. An overflow runs into the free CCM below 0x1000C000,
+ * not into the colormaps. Unused words hold CCM_STACK_FILL. */
+#define CCM_STACK_LO    0x1000C000u
+#define CCM_STACK_TOP   0x1000DE00u
+#define CCM_STACK_FILL  0x5a5a5a5au
+
+int main(int argc, char ** argv)
+{
+    for(volatile uint32_t * p = (uint32_t *)CCM_STACK_LO; p < (uint32_t *)CCM_STACK_TOP; p++)
+        *p = CCM_STACK_FILL;
+
+    /* FDPIC: r9 holds the GOT only where the compiler needs it (a call through
+     * the PLT leaves libc's there), so call through the function descriptor,
+     * which carries doom_main's own r9 */
+    register int r0 __asm__("r0") = argc;
+    register char ** r1 __asm__("r1") = argv;
+    __asm__ volatile(
+        "mov r4, sp\n\t"
+        "mov r5, r9\n\t"
+        "mov sp, %2\n\t"
+        "ldr r9, [%3, #4]\n\t"
+        "ldr r12, [%3]\n\t"
+        "blx r12\n\t"
+        "mov sp, r4\n\t"
+        "mov r9, r5\n\t"
+        : "+r"(r0), "+r"(r1)
+        : "r"(CCM_STACK_TOP), "r"(doom_main)
+        : "r2", "r3", "r4", "r5", "r12", "lr", "memory", "cc");
+    return r0;
 }
