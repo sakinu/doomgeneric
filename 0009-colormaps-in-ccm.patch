@@ -1,0 +1,32 @@
+diff --git a/doomgeneric/r_data.c b/doomgeneric/r_data.c
+index 2d4b65b..6357793 100644
+--- a/doomgeneric/r_data.c
++++ b/doomgeneric/r_data.c
+@@ -162,6 +162,9 @@ fixed_t*	spritetopoffset;
+ 
+ lighttable_t	*colormaps;
+ 
++#define CCM_DOOM	0x1000C000u	// STM32F429 CCM, 16 KB for DOOM
++#define CCM_DOOM_SIZE	0x4000
++
+ 
+ //
+ // MAPTEXTURE_T CACHING
+@@ -689,7 +692,16 @@ void R_InitColormaps (void)
+     // Load in the light tables, 
+     //  256 byte align tables.
+     lump = W_GetNumForName(DEH_String("COLORMAP"));
+-    colormaps = W_CacheLumpNum(lump, PU_STATIC);
++    // STM32F429: into DOOM's part of the CCM (0x1000C000-0x1000FFFF, see
++    // stm32f429-linux docs/Hardware.md). The draw loops look one entry up
++    // per pixel; on the D-bus the loads no longer queue with the fetches.
++    if (W_LumpLength(lump) <= CCM_DOOM_SIZE)
++    {
++        colormaps = (lighttable_t *) CCM_DOOM;
++        W_ReadLump(lump, colormaps);
++    }
++    else
++        colormaps = W_CacheLumpNum(lump, PU_STATIC);
+ }
+ 
+ 
