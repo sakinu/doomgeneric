@@ -37,8 +37,13 @@ UNITS="am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop \
   tables v_video wi_stuff w_checksum w_file w_main w_wad z_zone \
   w_file_stdc i_input i_video doomgeneric dummy doomgeneric_drm"
 
+# DOOM runs on a stack in the CCM (main() in doomgeneric_drm.c); the SDRAM
+# stack the kernel maps at exec only holds argv/envp and the start code
+# (3.3 KB used), so ask for the kernel's minimum, 8 KB, not the default 32 KB.
+LDFLAGS="-Wl,-z,stack-size=8192"
+
 compile_one() {                          # $1 = output path, $2 = extra cflags
-    $CC $CFLAGS $2 $SRCS -o "$1" -L$CELL/lib -lm -ldrm -lts
+    $CC $CFLAGS $2 $SRCS -o "$1" $LDFLAGS -L$CELL/lib -lm -ldrm -lts
     $STRIP "$1"
 }
 
