@@ -1,0 +1,106 @@
+diff --git a/doomgeneric/i_video.c b/doomgeneric/i_video.c
+index 383d3a6..3d05e28 100644
+--- a/doomgeneric/i_video.c
++++ b/doomgeneric/i_video.c
+@@ -334,6 +334,40 @@ extern uint64_t g_rot_us;         /* perf: rotation/copy loop time (us) */
+ 
+ int dg_x_offset = 20;   /* panel-column left margin of the rotated game (backend overrides) */
+ 
++// I_Rotate: DOOM 320x200 -> the panel's 200x320, one 4x4 byte block per
++// inner step. Words a, b, c, d hold 4 pixels of rows i..i+3; output column
++// k (panel row) gets byte k of each: (a_k, b_k, c_k, d_k). With the M4 DSP
++// ops that is UXTB16 (bytes 0,2 or, with ROR #8, 1,3 of a word), ORR with
++// the shift folded in, then PKHBT/PKHTB to join halfwords: 16 data ops per
++// 16 pixels instead of 30 byte extract/insert ops, which GCC does not find
++// on its own. .text runs from SDRAM with no I-cache (~2.4 cycles per
++// instruction byte), so the shorter loop is the speedup.
++// out = panel address of game column 0 of row 0 (panel row 319).
++#define UXTB16(x)        ({ uint32_t r_; __asm__("uxtb16 %0, %1" : "=r"(r_) : "r"(x)); r_; })
++#define UXTB16_ROR8(x)   ({ uint32_t r_; __asm__("uxtb16 %0, %1, ror #8" : "=r"(r_) : "r"(x)); r_; })
++#define PKHBT16(lo, hi)  ({ uint32_t r_; __asm__("pkhbt %0, %1, %2, lsl #16" : "=r"(r_) : "r"(lo), "r"(hi)); r_; })
++#define PKHTB16(hi, lo)  ({ uint32_t r_; __asm__("pkhtb %0, %1, %2, asr #16" : "=r"(r_) : "r"(hi), "r"(lo)); r_; })
++
++static __attribute__((noinline)) void I_Rotate(const uint8_t *in, uint8_t *out, int stride)
++{
++    for (int i = 0; i < SCREENHEIGHT; i += 4) {
++        const uint32_t *p = (const uint32_t *)(in + i * SCREENWIDTH);
++        uint8_t *o = out + i;
++        for (int j = 0; j < SCREENWIDTH / 4; j++, p++, o -= 4 * stride) {
++            uint32_t a = p[0], b = p[SCREENWIDTH / 4];
++            uint32_t c = p[SCREENWIDTH / 2], d = p[3 * SCREENWIDTH / 4];
++            uint32_t ab02 = UXTB16(a) | (UXTB16(b) << 8);            /* a0 b0 a2 b2 */
++            uint32_t ab13 = UXTB16_ROR8(a) | (UXTB16_ROR8(b) << 8);  /* a1 b1 a3 b3 */
++            uint32_t cd02 = UXTB16(c) | (UXTB16(d) << 8);
++            uint32_t cd13 = UXTB16_ROR8(c) | (UXTB16_ROR8(d) << 8);
++            *(uint32_t *)(o             ) = PKHBT16(ab02, cd02);     /* column 4j+0 */
++            *(uint32_t *)(o -     stride) = PKHBT16(ab13, cd13);     /* column 4j+1 */
++            *(uint32_t *)(o - 2 * stride) = PKHTB16(cd02, ab02);     /* column 4j+2 */
++            *(uint32_t *)(o - 3 * stride) = PKHTB16(cd13, ab13);     /* column 4j+3 */
++        }
++    }
++}
++
+ void I_FinishUpdate (void)
+ {
+     uint8_t *line_in;
+@@ -357,57 +391,9 @@ void I_FinishUpdate (void)
+      * The 90-degree rotation otherwise strides writes by one panel row, which
+      * kills write-combining on the WC-mapped framebuffer; here the strided
+      * access lands on cached RAM (the read) instead. Output is identical.
+-     * Four input rows are grouped per outer step (was two, back when each
+-     * output pixel was a 2-byte RGB565 value) so each store is still a full
+-     * 32-bit write: four 1-byte palette indices now fill the word that two
+-     * 2-byte colors used to. */
+-    for (int i = 0; i < SCREENHEIGHT; i += 4) {
+-        uint32_t * line_in_ = (uint32_t *)(line_in + i * SCREENWIDTH);
+-        for (int j = 0; j << 2 < SCREENWIDTH; j++) {        // uint32 = 4*uint8
+-            /* Each *p_in load grabs 4 horizontally-adjacent source pixels
+-             * (row i+0..i+3) as one 32-bit word. Target is little-endian, so
+-             * the LOWEST-addressed pixel (col 4j+0) lands in the LOW byte of
+-             * the register, meaning the shift amount and the column offset
+-             * run opposite ways: inR_0 (>>24) is actually column 4j+3, and
+-             * inR_3 (no shift, just &255) is column 4j+0. That's why the
+-             * writes below pair suffix _3 with "col 4j+0" and suffix _0 with
+-             * "col 4j+3" -- reversed-looking, but it's what the load order
+-             * demands, not an off-by-one. */
+-            uint32_t *p_in = line_in_ + j;
+-            uint32_t in0_0 = (*p_in)>>24, in0_1 = (*p_in>>16)&255, in0_2 = (*p_in>>8)&255, in0_3 = (*p_in)&255;
+-            p_in += SCREENWIDTH >> 2;
+-            uint32_t in1_0 = (*p_in)>>24, in1_1 = (*p_in>>16)&255, in1_2 = (*p_in>>8)&255, in1_3 = (*p_in)&255;
+-            p_in += SCREENWIDTH >> 2;
+-            uint32_t in2_0 = (*p_in)>>24, in2_1 = (*p_in>>16)&255, in2_2 = (*p_in>>8)&255, in2_3 = (*p_in)&255;
+-            p_in += SCREENWIDTH >> 2;
+-            uint32_t in3_0 = (*p_in)>>24, in3_1 = (*p_in>>16)&255, in3_2 = (*p_in>>8)&255, in3_3 = (*p_in)&255;
+-
+-            /* Each store below re-packs one byte from each of the 4 source
+-             * rows (one output column) into a single 32-bit word -- that's
+-             * the actual transpose step; the shift here just places row r's
+-             * byte at bit offset 8*r.
+-             *
+-             * It's tempting to fold the ">>N & 255" extraction above and the
+-             * "<<8*r" placement here into one combined shift per byte (e.g.
+-             * in1_1 = (*p_in >> 8) & 0xFF00 instead of ((*p_in>>16)&255)<<8)
+-             * -- the arithmetic is correct, but it doesn't help on this
+-             * target: ARM's barrel shifter already folds a "<<N" into the
+-             * very instruction that ORs it in (e.g. `orr r1, r1, r2, lsl
+-             * #24`), so the second shift here is already free. Pre-shifting
+-             * by hand instead loses the compiler's UBFX-based extraction
+-             * (shift+mask to 0..255 in one instruction) and measurably
+-             * produces MORE instructions, not fewer -- verified by compiling
+-             * both versions with this project's actual cross compiler
+-             * (arm-linux-gcc -O2 -mcpu=cortex-m4 -mthumb -mfdpic): the
+-             * current form is 43 instructions per inner-loop iteration (16
+-             * pixels), the "pre-shifted" rewrite is 47. Leave this as-is. */
+-            uint8_t * p_out = line_out + (SCREENWIDTH - 1 - 4*j) * stride + dg_x_offset + i;
+-            *(uint32_t *)(p_out            ) = (in3_3 << 24) | (in2_3 << 16) | (in1_3 << 8) | in0_3;  // col 4j+0
+-            *(uint32_t *)(p_out -   stride ) = (in3_2 << 24) | (in2_2 << 16) | (in1_2 << 8) | in0_2;  // col 4j+1
+-            *(uint32_t *)(p_out - 2*stride ) = (in3_1 << 24) | (in2_1 << 16) | (in1_1 << 8) | in0_1;  // col 4j+2
+-            *(uint32_t *)(p_out - 3*stride ) = (in3_0 << 24) | (in2_0 << 16) | (in1_0 << 8) | in0_0;  // col 4j+3
+-        }
+-    }
++     * Four input rows are grouped per outer step so each store is a full
++     * 32-bit word of four 1-byte palette indices. */
++    I_Rotate(line_in, line_out + (SCREENWIDTH - 1) * stride + dg_x_offset, stride);
+     clock_gettime(CLOCK_MONOTONIC, &_tb);
+     g_rot_us = (uint64_t)(_tb.tv_sec - _ta.tv_sec) * 1000000ull
+              + (_tb.tv_nsec - _ta.tv_nsec) / 1000;
