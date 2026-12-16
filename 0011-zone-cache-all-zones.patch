@@ -1,0 +1,107 @@
+diff --git a/doomgeneric/z_zone.c b/doomgeneric/z_zone.c
+index 89a845b..1f4344b 100644
+--- a/doomgeneric/z_zone.c
++++ b/doomgeneric/z_zone.c
+@@ -126,6 +126,29 @@ static int Z_MapZone(int size)
+     return 1;
+ }
+ 
++/* Map total_kb KB as zones, largest block first. A block size that can't be
++ * mapped, or is more than what is left, is halved, down to 128 KB. Returns
++ * the number of zones; *mapped_kb gets the KB mapped. */
++static int Z_MapZones(int total_kb, int *mapped_kb)
++{
++    int left = total_kb;            /* KB still to map */
++    int block = 128;                /* KB per zone being tried */
++    int zones = 0;
++
++    while (block * 2 <= total_kb)
++        block *= 2;
++    while (left > 0 && block >= 128) {
++        if (block <= left && Z_MapZone(block * 1024)) {
++            left -= block;
++            zones++;
++        } else {
++            block /= 2;
++        }
++    }
++    *mapped_kb = total_kb - left;
++    return zones;
++}
++
+ //
+ // Z_Init
+ //
+@@ -135,21 +158,14 @@ void Z_Init (void)
+      * raw mmap (not malloc): mmap(256 KiB) maps exactly 64 pages (order-6),
+      * whereas malloc(256 KiB) adds a 20-byte header -> 256 KiB+ -> order-7 =
+      * 512 KiB physical (2x waste, and fails when no 512 KiB block exists).
+-     * 1.25 MB as 3 x 256 KiB + 4 x 128 KiB: a 256 KiB zone fits a 64000-byte
+-     * wipe buffer next to a cached 68 KB fullscreen patch. Each 256 KiB zone
+-     * falls back to 2 x 128 KiB when memory is too fragmented for it. */
+-    int n256 = 0, n128 = 0;
+-
+-    for (int i = 0; i < 3; i++) {
+-        if (Z_MapZone(256 * 1024))
+-            n256++;
+-        else
+-            n128 += Z_MapZone(128 * 1024) + Z_MapZone(128 * 1024);
+-    }
+-    for (int i = 0; i < 4; i++)
+-        n128 += Z_MapZone(128 * 1024);
+-    printf("Z_Init: %d x 256KB + %d x 128KB zones via mmap (%d KB)\n",
+-           n256, n128, n256 * 256 + n128 * 128);
++     * 1 MiB, in smaller blocks when memory is too fragmented for it. Static
++     * and level data take ~450 KB of it, the cache fills the rest: 1.25 MB ran
++     * the timedemos no faster. Z_Malloc spreads the cache over all zones, so
++     * small zones run as fast; one 1 MiB zone gives a 1 MiB block back on exit. */
++    int kb;
++    int zones = Z_MapZones(1024, &kb);
++
++    printf("Z_Init: %d zones via mmap (%d KB)\n", zones, kb);
+ }
+ 
+ void Z_ZoneFree(memzone_t *zone, void *ptr)
+@@ -227,7 +243,8 @@ void Z_Free (void* ptr)
+ #define MINFRAGMENT		64
+ 
+ 
+-void *Z_ZoneMalloc(memzone_t *zone, int size, int tag, void *user)
++static void *Z_ZoneMalloc(memzone_t *zone, int size, int tag, void *user,
++                          int purge)
+ {
+     int		extra;
+     memblock_t*	start;
+@@ -267,7 +284,7 @@ void *Z_ZoneMalloc(memzone_t *zone, int size, int tag, void *user)
+ 	
+         if (rover->tag != PU_FREE)
+         {
+-            if (rover->tag < PU_PURGELEVEL)
++            if (rover->tag < PU_PURGELEVEL || !purge)
+             {
+                 // hit a block that can't be purged,
+                 // so move base past it
+@@ -434,9 +451,12 @@ Z_Malloc
+   int		tag,
+   void*		user )
+ {
+-    for (int pass = 0; pass < 2; pass++) {
++    /* Pass 0 takes free space in any zone before pass 1 purges cache: else
++     * the first zone holding cache recycles its own blocks while later zones
++     * sit empty, and the cache is only as big as that one zone. */
++    for (int pass = 0; pass < 3; pass++) {
+         for (memzone_t *p = mainzone; p; p = p->next) {
+-            void *ptr = Z_ZoneMalloc(p, size, tag, user);
++            void *ptr = Z_ZoneMalloc(p, size, tag, user, pass > 0);
+             if (ptr)
+                 return ptr;
+         }
+@@ -444,7 +464,7 @@ Z_Malloc
+          * rover, without purging it: a zone holding only a cached 68 KB
+          * fullscreen patch and 62 KB free can't serve 64000 bytes. So purge
+          * every cached block and try once more. */
+-        if (pass == 0)
++        if (pass == 1)
+             Z_FreeTags(PU_PURGELEVEL, PU_CACHE);
+     }
+     Z_DumpHeap(0, PU_NUM_TAGS);
