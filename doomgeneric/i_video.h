@@ -107,6 +107,10 @@ int I_GetPaletteIndex(int r, int g, int b);
 void I_UpdateNoBlit (void);
 void I_FinishUpdate (void);
 
+// Rotation loop of I_FinishUpdate; R_SramInit points this at its SRAM copy.
+typedef void (*i_rotate_t)(const uint8_t *in, uint8_t *out, int stride);
+extern i_rotate_t I_RotateFn;
+
 void I_ReadScreen (byte* scr);
 
 void I_BeginRead (void);

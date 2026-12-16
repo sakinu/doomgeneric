@@ -343,12 +343,15 @@ int dg_x_offset = 20;   /* panel-column left margin of the rotated game (backend
 // on its own. .text runs from SDRAM with no I-cache (~2.4 cycles per
 // instruction byte), so the shorter loop is the speedup.
 // out = panel address of game column 0 of row 0 (panel row 319).
+// In "sramcode", so R_SramInit copies it to SRAM3 with the draw loops: no
+// calls and no literal-pool loads in here, it must run from any address.
 #define UXTB16(x)        ({ uint32_t r_; __asm__("uxtb16 %0, %1" : "=r"(r_) : "r"(x)); r_; })
 #define UXTB16_ROR8(x)   ({ uint32_t r_; __asm__("uxtb16 %0, %1, ror #8" : "=r"(r_) : "r"(x)); r_; })
 #define PKHBT16(lo, hi)  ({ uint32_t r_; __asm__("pkhbt %0, %1, %2, lsl #16" : "=r"(r_) : "r"(lo), "r"(hi)); r_; })
 #define PKHTB16(hi, lo)  ({ uint32_t r_; __asm__("pkhtb %0, %1, %2, asr #16" : "=r"(r_) : "r"(hi), "r"(lo)); r_; })
 
-static __attribute__((noinline)) void I_Rotate(const uint8_t *in, uint8_t *out, int stride)
+__attribute__((section("sramcode"), noinline))
+static void I_Rotate(const uint8_t *in, uint8_t *out, int stride)
 {
     for (int i = 0; i < SCREENHEIGHT; i += 4) {
         const uint32_t *p = (const uint32_t *)(in + i * SCREENWIDTH);
@@ -367,6 +370,8 @@ static __attribute__((noinline)) void I_Rotate(const uint8_t *in, uint8_t *out, 
         }
     }
 }
+
+i_rotate_t I_RotateFn = I_Rotate;
 
 void I_FinishUpdate (void)
 {
@@ -393,7 +398,7 @@ void I_FinishUpdate (void)
      * access lands on cached RAM (the read) instead. Output is identical.
      * Four input rows are grouped per outer step so each store is a full
      * 32-bit word of four 1-byte palette indices. */
-    I_Rotate(line_in, line_out + (SCREENWIDTH - 1) * stride + dg_x_offset, stride);
+    I_RotateFn(line_in, line_out + (SCREENWIDTH - 1) * stride + dg_x_offset, stride);
     clock_gettime(CLOCK_MONOTONIC, &_tb);
     g_rot_us = (uint64_t)(_tb.tv_sec - _ta.tv_sec) * 1000000ull
              + (_tb.tv_nsec - _ta.tv_nsec) / 1000;

@@ -42,6 +42,7 @@
 
 // State.
 #include "doomstat.h"
+#include "i_video.h"         // I_RotateFn: copied to SRAM with the draw loops
 #pragma long_calls_off
 
 #define SRAMCODE __attribute__((section("sramcode"), noinline))
@@ -1071,5 +1072,6 @@ boolean R_SramInit(void)
     colfunc = basecolfunc = R_SramFn(basecolfunc);
     fuzzcolfunc = R_SramFn(fuzzcolfunc);
     spanfunc = R_SramFn(spanfunc);
+    I_RotateFn = (i_rotate_t)R_SramFn((void (*)(void))I_RotateFn);
     return true;
 }
