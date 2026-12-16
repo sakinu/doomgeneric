@@ -1,0 +1,27 @@
+diff --git a/doomgeneric/doomgeneric_drm.c b/doomgeneric/doomgeneric_drm.c
+index d74ba29..9ec30ad 100644
+--- a/doomgeneric/doomgeneric_drm.c
++++ b/doomgeneric/doomgeneric_drm.c
+@@ -380,8 +380,22 @@ __attribute__((noinline)) static int doom_main(int argc, char ** argv)
+ #define CCM_STACK_TOP   0x1000DE00u
+ #define CCM_STACK_FILL  0x5a5a5a5au
+ 
++/* No MMU: exec copied the whole program into DOOM's own memory, so the file's
++ * page cache (~372 KB) is never read again. Left alone it stays while DOOM
++ * runs, scattered where it splits free blocks; lvglsim drops it only when
++ * DOOM exits. */
++static void drop_exe_page_cache(void)
++{
++    int fd = open("/proc/self/exe", O_RDONLY);
++    if(fd < 0) return;
++    posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
++    close(fd);
++}
++
+ int main(int argc, char ** argv)
+ {
++    drop_exe_page_cache();
++
+     for(volatile uint32_t * p = (uint32_t *)CCM_STACK_LO; p < (uint32_t *)CCM_STACK_TOP; p++)
+         *p = CCM_STACK_FILL;
+ 
